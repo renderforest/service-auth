@@ -148,4 +148,136 @@ describe('Test authorize middleware: ', () => {
       expect(next).toHaveBeenCalledWith()
     })
   })
+
+  describe('authorize() with verify sign keys from env: ', () => {
+    const MICRO_SERVICES_ENV = 'MICRO_SERVICES_VERIFY_SIGN_KEYS'
+    const WORKERS_ENV = 'WORKERS_MICRO_SERVICES_VERIFY_SIGN_KEYS'
+
+    const buildRequest = ({ signedWith, routeKey }: { signedWith: string, routeKey: string }): Request => {
+      const options: RequestOptions = {
+        headers: {},
+        uri: 'https://mock.com/path?mock=mock-value',
+        body: 'mock-body'
+      }
+      const req = setAuthorization(options, signedWith, 'mock-clientid') as unknown as Request
+
+      req.__signKey = routeKey
+      req.originalUrl = '/path?mock=mock-value'
+
+      return req
+    }
+
+    const invalidKeyError: unknown = expect.objectContaining({
+      name: 'ServiceAuthError',
+      message: 'Invalid authorization key.'
+    })
+
+    afterEach(() => {
+      delete process.env.MICRO_SERVICES_VERIFY_SIGN_KEYS
+      delete process.env.WORKERS_MICRO_SERVICES_VERIFY_SIGN_KEYS
+    })
+
+    test('should pass a request signed with the old key. In case of the route key is the new key and both are listed.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      const req = buildRequest({ signedWith: 'old-key', routeKey: 'new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith()
+    })
+
+    test('should return `Invalid authorization key.`. In case of the route key is not listed and the request is signed with a listed key.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      const req = buildRequest({ signedWith: 'old-key', routeKey: 'customer-api-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+
+    test('should return `Invalid authorization key.`. In case of the list has an empty entry and the request is signed with an empty key.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;;new-key;'
+      const req = buildRequest({ signedWith: '', routeKey: 'old-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+
+    test('should pass a request signed with the old key. In case of the listed keys are surrounded by whitespace.', () => {
+      process.env[MICRO_SERVICES_ENV] = ' old-key ; new-key '
+      const req = buildRequest({ signedWith: 'old-key', routeKey: 'new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith()
+    })
+
+    test('should pass a request signed with the old worker key. In case of the route key is the new worker key and both are listed.', () => {
+      process.env[WORKERS_ENV] = 'worker-old-key;worker-new-key'
+      const req = buildRequest({ signedWith: 'worker-old-key', routeKey: 'worker-new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith()
+    })
+
+    test('should return `Invalid authorization key.`. In case of the route key is a micro-services key and the request is signed with a listed worker key.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      process.env[WORKERS_ENV] = 'worker-old-key;worker-new-key'
+      const req = buildRequest({ signedWith: 'worker-old-key', routeKey: 'new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+
+    test('should return `Invalid authorization key.`. In case of the route key is a worker key and the request is signed with a listed micro-services key.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      process.env[WORKERS_ENV] = 'worker-old-key;worker-new-key'
+      const req = buildRequest({ signedWith: 'old-key', routeKey: 'worker-new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+
+    test('should pass a request signed with the new key. In case of the route key is the old key and both are listed.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      const req = buildRequest({ signedWith: 'new-key', routeKey: 'old-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith()
+    })
+
+    test('should return `Invalid authorization key.`. In case of the request is signed with a key which is not listed.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      const req = buildRequest({ signedWith: 'unknown-key', routeKey: 'new-key' })
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+
+    test('should return `Invalid authorization key.`. In case of the `authorization` header is missing.', () => {
+      process.env[MICRO_SERVICES_ENV] = 'old-key;new-key'
+      const req = buildRequest({ signedWith: 'old-key', routeKey: 'new-key' })
+      delete req.headers.authorization
+
+      const next = jest.fn() as NextFunction
+      authorize(req, {} as Response, next)
+
+      expect(next).toHaveBeenCalledWith(invalidKeyError)
+    })
+  })
 })
