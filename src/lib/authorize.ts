@@ -1,3 +1,5 @@
+import crypto from 'crypto'
+
 import { Request, Response, NextFunction } from '../types/express'
 
 import CommonUtil from '../util/common'
@@ -9,6 +11,25 @@ const getHeader = (req: Request, header: string): string => {
     return value.join(',')
   }
   return value || ''
+}
+
+const VERIFY_SIGN_KEYS_ENV_NAMES = ['MICRO_SERVICES_VERIFY_SIGN_KEYS', 'WORKERS_MICRO_SERVICES_VERIFY_SIGN_KEYS']
+
+const parseKeys = (value: string | undefined): string[] => {
+  return (value ?? '').split(';').map((key) => key.trim()).filter(Boolean)
+}
+
+const getAcceptedKeys = (signKey: string): string[] => {
+  const keyLists = VERIFY_SIGN_KEYS_ENV_NAMES.map((name) => parseKeys(process.env[name]))
+
+  return keyLists.find((keys) => keys.includes(signKey)) ?? [signKey]
+}
+
+const isSameHash = (hash: string, authHash: string | undefined): boolean => {
+  const hashBuffer = Buffer.from(hash)
+  const authHashBuffer = Buffer.from(authHash ?? '')
+
+  return hashBuffer.length === authHashBuffer.length && crypto.timingSafeEqual(hashBuffer, authHashBuffer)
 }
 
 export function authorize (req: Request, res: Response, next: NextFunction): void {
@@ -27,22 +48,21 @@ export function authorize (req: Request, res: Response, next: NextFunction): voi
   const path = `${parsedUrl?.pathname || ''}${parsedUrl?.search || ''}`
   const body = req.body || {}
 
-  const hash = CommonUtil.generateHash(
-    {
-      clientId,
-      // Ensure the path includes a trailing question mark if it's present in the URL
-      path: path + (url.endsWith('?') && !path.includes('?') ? '?' : ''),
-      qs: qs || '',
-      body: JSON.stringify(body),
-      nonce,
-      timestamp
-    },
-    req.__signKey
-  )
+  const hashOptions = {
+    clientId,
+    // Ensure the path includes a trailing question mark if it's present in the URL
+    path: path + (url.endsWith('?') && !path.includes('?') ? '?' : ''),
+    qs: qs || '',
+    body: JSON.stringify(body),
+    nonce,
+    timestamp
+  }
 
   const authHash = req.headers.authorization
+  const acceptedKeys = getAcceptedKeys(req.__signKey)
+  const isValid = acceptedKeys.some((key) => isSameHash(CommonUtil.generateHash(hashOptions, key), authHash))
 
-  if (hash !== authHash) {
+  if (!isValid) {
     next(new ServiceAuthError('Invalid authorization key.'))
     return
   }
